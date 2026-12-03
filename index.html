@@ -25,8 +25,6 @@ input{font:inherit;font-size:22px;letter-spacing:.25em;text-transform:uppercase;
 .stage{position:relative}
 canvas{width:100%;display:block;border-radius:14px;touch-action:none;background:#2e8b57}
 #status{text-align:center;min-height:44px;margin:10px 0 6px;font-weight:600}
-#keeper{display:flex;gap:8px}
-#keeper button.sel{outline:3px solid var(--fg)}
 #end{position:absolute;inset:0;background:rgba(0,0,0,.72);border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;color:#fff;text-align:center}
 #end[hidden],[hidden]{display:none!important}
 #end h2{margin:0;font-size:28px}
@@ -67,9 +65,6 @@ canvas{width:100%;display:block;border-radius:14px;touch-action:none;background:
     <div id="end" hidden><h2 id="endtxt"></h2><button id="rev" hidden>Revancha</button><p id="revw" hidden>Esperando revancha del anfitrión…</p></div>
   </div>
   <div id="status"></div>
-  <div id="keeper" hidden>
-    <button data-z="0">⬅ Izquierda</button><button data-z="1">⬆ Centro</button><button data-z="2">Derecha ➡</button>
-  </div>
 </section>
 </main>
 <script>
@@ -138,11 +133,10 @@ function begin(){
   $('end').hidden=true;show('game');newTurn();
 }
 function newTurn(){
-  Object.assign(S,{my:null,oc:null,gotOc:false,lockMe:false,lockOpp:false,sent:false,pick:null,drag:null,dragging:false,anim:null,busy:false,shot:null});
+  Object.assign(S,{my:null,oc:null,gotOc:false,lockMe:false,lockOpp:false,sent:false,pick:null,dp:null,dragging:false,anim:null,busy:false,path:null,dive:null});
   const sh=S.t%2===S.me;
-  $('keeper').hidden=sh;$('big').textContent='';
-  document.querySelectorAll('#keeper button').forEach(b=>{b.disabled=false;b.classList.remove('sel')});
-  msg(sh?'Te toca patear: arrastra desde el balón hasta donde quieras tirar.':'Eres el portero: elige hacia dónde lanzarte.');
+  $('big').textContent='';
+  msg(sh?'Te toca patear: pon el dedo en el balón y traza el tiro hacia la portería.':'Eres el portero: toca la portería donde quieres lanzarte (arrastra para ajustar).');
   score();
   const q=S.q;S.q=[];q.forEach(onMsg);
 }
@@ -156,18 +150,34 @@ function score(){
 
 const cv=$('cv'),cx=cv.getContext('2d');
 const pt=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*360/r.width,y:(e.clientY-r.top)*480/r.height}};
-const canShoot=()=>S.started&&!S.over&&S.t%2===S.me&&!S.lockMe&&!S.anim&&!$('game').hidden;
-cv.onpointerdown=e=>{if(!canShoot())return;cv.setPointerCapture(e.pointerId);S.dragging=true;S.drag=pt(e);e.preventDefault()};
-cv.onpointermove=e=>{if(S.dragging)S.drag=pt(e)};
-cv.onpointerup=e=>{
-  if(!S.dragging)return;S.dragging=false;const p=pt(e);
-  if(p.y>BY-50){S.drag=null;return}
-  S.my={x:Math.round(p.x),y:Math.round(p.y)};S.drag=S.my;lock();
+const RADIO=50;
+const clampG=p=>({x:Math.max(GX,Math.min(GX+GW,p.x)),y:Math.max(GY,Math.min(GY+GH,p.y))});
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function simplify(dp){
+  let a=dp;
+  if(a.length>50){const k=Math.ceil(a.length/50);a=a.filter((_,i)=>i%k===0||i===a.length-1)}
+  return a.map(p=>[Math.round(p[0]),Math.round(p[1])]);
+}
+cv.onpointerdown=e=>{
+  if(!S.started||S.over||S.lockMe||S.anim||$('game').hidden)return;
+  const p=pt(e),sh=S.t%2===S.me;
+  if(sh){if(p.y<BY-110)return;S.dp=[[BX,BY],[p.x,p.y]]}
+  else S.pick=clampG(p);
+  cv.setPointerCapture(e.pointerId);S.dragging=true;e.preventDefault();
 };
-document.querySelectorAll('#keeper button').forEach(b=>b.onclick=()=>{
-  if(S.lockMe)return;S.my=+b.dataset.z;S.pick=S.my;
-  document.querySelectorAll('#keeper button').forEach(x=>{x.disabled=true;x.classList.toggle('sel',x===b)});lock();
-});
+cv.onpointermove=e=>{
+  if(!S.dragging)return;const p=pt(e);
+  if(S.t%2===S.me){const l=S.dp[S.dp.length-1];if(Math.hypot(p.x-l[0],p.y-l[1])>=5)S.dp.push([p.x,p.y])}
+  else S.pick=clampG(p);
+};
+cv.onpointerup=e=>{
+  if(!S.dragging)return;S.dragging=false;
+  if(S.t%2===S.me){
+    const l=S.dp[S.dp.length-1];
+    if(l[1]>BY-60){S.dp=null;return}
+    S.my=simplify(S.dp);S.dp=S.my;lock();
+  }else{S.my={x:Math.round(S.pick.x),y:Math.round(S.pick.y)};lock()}
+};
 
 function lock(){
   S.lockMe=true;send({k:'lock',t:S.t});msg('Listo. Esperando al rival…');tryReveal();
@@ -186,13 +196,15 @@ function winner(){
 }
 function resolve(){
   const sh=S.t%2===S.me;
-  let shot=sh?S.my:S.oc,kz=sh?S.oc:S.my;
-  if(!shot||typeof shot.x!=='number'||typeof shot.y!=='number')shot={x:BX,y:0};
-  if(![0,1,2].includes(kz))kz=1;
-  const inside=shot.x>=GX&&shot.x<=GX+GW&&shot.y>=GY&&shot.y<=GY+GH;
-  const zone=Math.min(2,Math.max(0,Math.floor((shot.x-GX)/(GW/3))));
-  const goal=inside&&zone!==kz;
-  S.shot=shot;S.kz=kz;S.anim={t0:performance.now()};
+  let path=sh?S.my:S.oc,dive=sh?S.oc:S.my;
+  const okP=Array.isArray(path)&&path.length>=2&&path.length<=120&&path.every(q=>Array.isArray(q)&&Number.isFinite(q[0])&&Number.isFinite(q[1]));
+  if(!okP)path=[[BX,BY],[BX,0]];
+  if(!dive||!Number.isFinite(dive.x)||!Number.isFinite(dive.y))dive={x:GX+GW/2,y:GY+GH/2};
+  dive=clampG(dive);
+  const end=path[path.length-1];
+  const inside=end[0]>=GX&&end[0]<=GX+GW&&end[1]>=GY&&end[1]<=GY+GH;
+  const goal=inside&&dist({x:end[0],y:end[1]},dive)>=RADIO;
+  S.path=path;S.dive=dive;S.anim={t0:performance.now()};S.pick=null;
   setTimeout(()=>{
     S.kicks[S.t%2].push(goal);
     $('big').textContent=goal?'¡GOOOL!':inside?'¡ATAJADA!':'¡AFUERA!';
@@ -201,7 +213,7 @@ function resolve(){
     const w=winner();
     if(w!==null){S.over=true;setTimeout(()=>showEnd(w===S.me?'¡Ganaste! 🏆':'Perdiste esta tanda'),1500)}
     else setTimeout(()=>{S.t++;newTurn()},2300);
-  },800);
+  },1100);
 }
 function showEnd(t){
   $('endtxt').textContent=t;$('end').hidden=false;
@@ -219,11 +231,13 @@ function draw(now){
   cx.strokeStyle='rgba(255,255,255,.28)';cx.lineWidth=1;
   for(let x=GX;x<=GX+GW;x+=14){cx.beginPath();cx.moveTo(x,GY);cx.lineTo(x,GY+GH);cx.stroke()}
   for(let y=GY;y<=GY+GH;y+=14){cx.beginPath();cx.moveTo(GX,y);cx.lineTo(GX+GW,y);cx.stroke()}
-  if(S.pick!=null&&!S.anim){cx.fillStyle='rgba(255,255,255,.22)';cx.fillRect(GX+S.pick*GW/3,GY,GW/3,GH)}
   cx.fillStyle='#fff';cx.beginPath();cx.arc(BX,BY,3,0,7);cx.fill();
-  let p=0,kx=GX+GW/2,rot=0;
-  if(S.anim){p=Math.min(1,(now-S.anim.t0)/700);const e=1-(1-p)*(1-p);kx=GX+GW/2+((S.kz-1)*GW/3)*e;rot=(S.kz-1)*0.9*e}
-  cx.save();cx.translate(kx,GY+GH-26);cx.rotate(rot);
+  let p=0,e=0;
+  if(S.anim){p=Math.min(1,(now-S.anim.t0)/900);e=1-(1-p)*(1-p)}
+  // portero
+  let kx=GX+GW/2,ky=GY+GH-26,rot=0;
+  if(S.anim&&S.dive){const q=Math.min(1,p*1.3),k=1-(1-q)*(1-q);kx+=(S.dive.x-kx)*k;ky+=(S.dive.y-ky)*k;rot=((S.dive.x-(GX+GW/2))/(GW/2))*0.9*k}
+  cx.save();cx.translate(kx,ky);cx.rotate(rot);
   cx.fillStyle='#f4c430';cx.fillRect(-14,-6,28,44);
   cx.fillStyle='#e8b98a';cx.beginPath();cx.arc(0,-16,10,0,7);cx.fill();
   cx.strokeStyle='#f4c430';cx.lineWidth=7;cx.lineCap='round';
@@ -231,13 +245,26 @@ function draw(now){
   cx.restore();
   cx.strokeStyle='#fff';cx.lineWidth=5;cx.lineCap='square';cx.beginPath();
   cx.moveTo(GX,GY+GH);cx.lineTo(GX,GY);cx.lineTo(GX+GW,GY);cx.lineTo(GX+GW,GY+GH);cx.stroke();
-  const tg=S.anim?S.shot:S.drag;
-  if(tg&&S.t%2===S.me&&!S.over||(S.anim&&S.my&&S.t%2===S.me)){
-    if(tg){cx.strokeStyle='#ffe066';cx.lineWidth=4;cx.setLineDash([10,8]);cx.beginPath();cx.moveTo(BX,BY);cx.lineTo(tg.x,tg.y);cx.stroke();cx.setLineDash([]);
-      cx.beginPath();cx.arc(tg.x,tg.y,8,0,7);cx.stroke()}
+  // punto del portero
+  if(S.pick&&!S.anim){
+    cx.fillStyle='rgba(255,224,102,.22)';cx.strokeStyle='#ffe066';cx.lineWidth=3;
+    cx.beginPath();cx.arc(S.pick.x,S.pick.y,RADIO,0,7);cx.fill();cx.stroke();
+    cx.fillStyle='#ffe066';cx.beginPath();cx.arc(S.pick.x,S.pick.y,7,0,7);cx.fill();
   }
+  // trazo del tiro
+  const line=S.anim?S.path:(S.t%2===S.me?S.dp:null);
+  if(line&&line.length>1){
+    cx.strokeStyle='#ffe066';cx.lineWidth=5;cx.lineCap='round';cx.lineJoin='round';
+    cx.globalAlpha=S.anim?Math.max(.15,1-p):1;
+    cx.beginPath();cx.moveTo(line[0][0],line[0][1]);
+    for(let i=1;i<line.length;i++)cx.lineTo(line[i][0],line[i][1]);cx.stroke();cx.globalAlpha=1;
+  }
+  // balón
   let bx=BX,by=BY,r=12;
-  if(S.anim&&S.shot){const e=1-(1-p)*(1-p);bx=BX+(S.shot.x-BX)*e;by=BY+(S.shot.y-BY)*e;r=12-5*e}
+  if(S.anim&&S.path){
+    const n=S.path.length-1,f=e*n,i=Math.min(n-1,Math.floor(f)),t=f-i,a=S.path[i],c=S.path[i+1];
+    bx=a[0]+(c[0]-a[0])*t;by=a[1]+(c[1]-a[1])*t;r=12-5*e;
+  }
   cx.fillStyle='#fff';cx.beginPath();cx.arc(bx,by,r,0,7);cx.fill();
   cx.strokeStyle='#222';cx.lineWidth=1.5;cx.stroke();
   cx.fillStyle='#222';cx.beginPath();cx.arc(bx,by,r*.4,0,7);cx.fill();
